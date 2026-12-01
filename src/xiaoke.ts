@@ -100,6 +100,39 @@ declare global {
 
 export const desktop = (): DesktopBridge | undefined => window.xk;
 
+// --- iPhone／iPad App（WKWebView）：存檔改用分享選單 ------------------------------------
+
+interface IOSBridge {
+  postMessage(msg: { cmd: string; args?: unknown[] }): Promise<{ status?: string; token?: string; message?: string; path?: string } | boolean | null>;
+}
+/** 在 iPhone／iPad App 裡執行時，App 注入 window.XiaokeIOS = true 與 xkq 訊息通道。 */
+export const iosApp = (): IOSBridge | undefined => {
+  const w = window as unknown as { XiaokeIOS?: boolean; webkit?: { messageHandlers?: { xkq?: IOSBridge } } };
+  return w.XiaokeIOS ? w.webkit?.messageHandlers?.xkq : undefined;
+};
+
+function toBase64(bytes: Uint8Array): string {
+  let s = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+
+/** iOS App：把 Blob 分段傳給 App，結束時打開分享選單（儲存影片、存到檔案、AirDrop…）。回傳使用者是否完成分享。 */
+export async function shareToIOS(blob: Blob, name: string, onProgress?: (p: number) => void): Promise<boolean> {
+  const ios = iosApp();
+  if (!ios) throw new Error('不在 iOS App 裡');
+  const begin = (await ios.postMessage({ cmd: 'begin_save', args: [name] })) as { status?: string; token?: string };
+  if (begin?.status !== 'ok' || !begin.token) throw new Error('無法建立檔案');
+  const CHUNK = 2 * 1024 * 1024;
+  for (let i = 0; i < blob.size; i += CHUNK) {
+    const bytes = new Uint8Array(await blob.slice(i, i + CHUNK).arrayBuffer());
+    await ios.postMessage({ cmd: 'write_chunk', args: [begin.token, toBase64(bytes)] });
+    onProgress?.(Math.min(1, (i + CHUNK) / blob.size));
+  }
+  const r = (await ios.postMessage({ cmd: 'end_save', args: [begin.token] })) as { status?: string };
+  return r?.status === 'ok';
+}
+
 const $ = <T extends HTMLElement = HTMLElement>(sel: string) => document.querySelector<T>(sel);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -126,6 +159,8 @@ interface Step {
   text: string;
   /** 線上版改用的說明。 */
   web?: string;
+  /** iPhone／iPad App 改用的說明。 */
+  ios?: string;
   /** 說話前先做的示範動作。 */
   before?: () => void | Promise<void>;
   /** 說話途中的動畫示範。 */
@@ -158,6 +193,7 @@ const STEPS: Step[] = [
     target: () => $('#drop'),
     text: '第一步，加入檔案。把影片、圖片或音訊直接拖曳到這個框框裡，也可以按「選擇檔案」，一次選很多個，連整個資料夾拖進來都可以。沒有影片的話，按「試用範例影片」，我現在就幫你加一支。',
     web: '第一步，加入檔案。把影片、圖片或音訊拖曳到這個框框裡，或按「選擇檔案」，一次可以選很多個。檔案都在你的瀏覽器裡處理，不會上傳到網路。按「試用範例影片」，我現在就用瀏覽器做一支範例影片給你。',
+    ios: '第一步，加入檔案。按「選擇檔案」，可以從「照片圖庫」選影片和照片，也可以從「檔案」選，一次選很多個。檔案都在這台手機上壓縮，不會上傳到網路。按「試用範例影片」，我現在就做一支範例影片給你。',
     demo: async () => {
       await sleep(5200);
       await press(btn('#sample'));
@@ -232,6 +268,7 @@ const STEPS: Step[] = [
     target: () => $('#f-out'),
     text: '壓縮好的檔案預設放在原檔旁邊，檔名後面加上「壓縮」兩個字，原檔不會被覆蓋。也可以改成存到自訂的資料夾。',
     web: '壓縮好的檔案會用下載的方式存到你的電腦或手機，檔名後面加上「壓縮」兩個字，原檔不會被改動。',
+    ios: '壓縮好的檔案檔名後面會加上「壓縮」兩個字，原檔不會被改動。壓好後再用分享選單存到「照片」或「檔案」。',
   },
   {
     target: () => $('#start'),
@@ -247,6 +284,7 @@ const STEPS: Step[] = [
     target: () => demoItem() ?? $('#queue'),
     text: '完成了！清單會顯示壓縮前後的大小和省下的百分比。按「開啟」可以播放，按「資料夾」會打開存檔的位置。',
     web: '完成了！清單會顯示壓縮前後的大小和省下的百分比。按綠色的「下載」就能存檔，檔案很多時可以按上面的「全部下載」。',
+    ios: '完成了！清單會顯示壓縮前後的大小和省下的百分比。按綠色的「分享／儲存」，選「儲存影片」就會存進「照片」，也可以存到「檔案」或直接用 LINE、AirDrop 傳出去。',
   },
   {
     before: () => {
@@ -439,7 +477,7 @@ export async function startGuide() {
         index = jump;
         continue;
       }
-      const line = !desktop() && step.web ? step.web : step.text;
+      const line = iosApp() && step.ios ? step.ios : !desktop() && step.web ? step.web : step.text;
       text.textContent = line;
       robot.classList.remove('pop');
       void robot.offsetWidth;
@@ -488,6 +526,7 @@ export function guideOnFirstRun() {
 // --- 版本更新 ---------------------------------------------------------------------
 
 const UPDATE_REPO = 'achir1015/xiaoke-compress';
+const PAGES = 'https://achir1015.github.io/xiaoke-compress';
 
 function cmpVer(a: string, b: string) {
   const pa = a.replace(/^v/, '').split('.').map((x) => parseInt(x, 10) || 0);
@@ -517,7 +556,12 @@ export async function checkUpdate(current: string, quiet = false) {
   try {
     let info: UpdateInfo;
     if (xk) info = await xk.update.check();
-    else {
+    else if (iosApp()) {
+      // iPhone／iPad App：比對線上版的 version.json，有新版就到安裝頁重新安裝
+      const res = await fetch(`${PAGES}/version.json?t=${Date.now()}`, { cache: 'no-store' });
+      const j = (await res.json()) as { version: string; notes?: string };
+      info = { current, latest: j.version, newer: cmpVer(j.version, current) > 0, notes: j.notes ?? '', page: `${PAGES}/ios/`, canInstall: true, flavor: 'ios' };
+    } else {
       // 線上版：比對 version.json，有新版就重新整理頁面（略過快取）
       const res = await fetch(`version.json?t=${Date.now()}`, { cache: 'no-store' });
       const j = (await res.json()) as { version: string; notes?: string };
@@ -530,11 +574,15 @@ export async function checkUpdate(current: string, quiet = false) {
     const d = dialog(`<h2>有新版本 v${esc(info.latest)}</h2><p>目前版本 v${esc(info.current)}</p>
       ${info.notes ? `<pre class="xk-notes">${esc(info.notes)}</pre>` : ''}
       <progress hidden max="1" value="0"></progress><p class="xk-msg"></p>
-      <div class="xk-row"><button type="button" class="xk-go">${info.canInstall ? (xk ? '下載並安裝' : '立即更新') : '開啟下載頁'}</button><button class="ghost">稍後</button></div>`);
+      <div class="xk-row"><button type="button" class="xk-go">${info.canInstall ? (xk ? '下載並安裝' : iosApp() ? '前往安裝頁更新' : '立即更新') : '開啟下載頁'}</button><button class="ghost">稍後</button></div>`);
     const go = d.querySelector<HTMLButtonElement>('.xk-go')!;
     const bar = d.querySelector<HTMLProgressElement>('progress')!;
     const msg = d.querySelector<HTMLElement>('.xk-msg')!;
     go.addEventListener('click', async () => {
+      if (iosApp()) {
+        await iosApp()!.postMessage({ cmd: 'open_url', args: [`${PAGES}/ios/`] });
+        return;
+      }
       if (!xk) {
         location.reload();
         return;

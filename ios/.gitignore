@@ -1,0 +1,4 @@
+web
+build
+*.xcodeproj
+XiaokeCompress/Info.plist

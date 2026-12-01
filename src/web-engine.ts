@@ -7,6 +7,7 @@ import {
   AudioBufferSource,
   BlobSource,
   BufferTarget,
+  CanvasSink,
   CanvasSource,
   Conversion,
   Input,
@@ -25,6 +26,7 @@ import {
 import UPNG from 'upng-js';
 import { buildPlan, extOf, kindOf, outputName, parseProbe, pngColors, webAudioPlan, webVideoPlan, type Kind, type MediaInfo, type Settings } from './engine';
 import type { Backend, JobInput, JobResult, SourceRef } from './backend';
+import { iosApp, shareToIOS } from './xiaoke';
 
 const MIME: Record<string, string> = {
   mp4: 'video/mp4', mov: 'video/quicktime', mkv: 'video/x-matroska', webm: 'video/webm',
@@ -163,11 +165,18 @@ async function mbVideo(job: JobInput, onProgress: (p: number, ms: number) => voi
   const vcodec = await firstEncodable(plan.videoCodecs, (c) => canEncodeVideo(c, { width: plan.width, height: plan.height, bitrate: plan.videoKbps * 1000 }));
   if (!vcodec) throw new Fallback('瀏覽器不支援這種影像編碼');
   let acodec: 'aac' | 'opus' | null = null;
+  const warnings = [...plan.warnings];
+  /** 瀏覽器不能編碼聲音（部分 iPhone／iPad）但原檔是 AAC：聲音直接沿用，不必退回很慢的 FFmpeg */
+  let copyAudio = false;
   if (plan.audioKbps) {
     acodec = await firstEncodable(plan.audioCodecs, (c) => canEncodeAudio(c, { numberOfChannels: 2, sampleRate: 48000, bitrate: plan.audioKbps * 1000 }));
-    if (!acodec) throw new Fallback('瀏覽器不支援聲音編碼');
+    if (!acodec) {
+      if (job.info.acodec === 'aac' && plan.container !== 'webm') {
+        copyAudio = true;
+        warnings.push('這個裝置不能重新編碼聲音，聲音維持原樣（只壓縮畫面）。');
+      } else throw new Fallback('瀏覽器不支援聲音編碼');
+    }
   }
-  const warnings = [...plan.warnings];
   let container = plan.container;
   if (container === 'mov' && (vcodec === 'vp9' || vcodec === 'av1')) container = 'mp4';
   const wanted = { avc: 'h264', hevc: 'h265', vp9: 'vp9', av1: 'av1' }[vcodec];
@@ -189,7 +198,7 @@ async function mbVideo(job: JobInput, onProgress: (p: number, ms: number) => voi
         quality: new Quality({ bitrate: Math.round(vk * 1000), bitrateMode: 'variable' }),
         forceTranscode: true,
       },
-      plan.audioKbps ? { codec: acodec!, quality: new Quality({ bitrate: plan.audioKbps * 1000 }), numberOfChannels: 2, forceTranscode: true } : null,
+      copyAudio ? {} : plan.audioKbps ? { codec: acodec!, quality: new Quality({ bitrate: plan.audioKbps * 1000 }), numberOfChannels: 2, forceTranscode: true } : null,
       (p) => onProgress(p0 + p * (p1 - p0), now() - t0),
     );
   let buf = await once(plan.videoKbps, 0, 1);
@@ -398,6 +407,28 @@ const ffCancelled = new Set<string>();
 
 // --- 縮圖 ----------------------------------------------------------------------------
 
+/** 用 WebCodecs 直接解一張畫面當縮圖（iPhone／iPad 的 <video> 沒播放不會畫出畫面） */
+async function mbThumb(file: File, info: MediaInfo): Promise<string | null> {
+  const input = openInput(file);
+  try {
+    const track = await input.getPrimaryVideoTrack();
+    if (!track) return null;
+    const k = Math.min(1, 320 / Math.max(info.width, info.height));
+    const sink = new CanvasSink(track, { width: Math.max(2, Math.round(info.width * k)), height: Math.max(2, Math.round(info.height * k)), fit: 'contain' });
+    const first = await track.getFirstTimestamp();
+    const wc = await sink.getCanvas(first + (info.duration > 0 ? Math.min(2, info.duration / 3) : 0));
+    if (!wc) return null;
+    const src = wc.canvas;
+    const c = canvasOf(src.width, src.height);
+    c.getContext('2d')!.drawImage(src, 0, 0);
+    return c.toDataURL('image/jpeg', 0.7);
+  } catch {
+    return null;
+  } finally {
+    dispose(input);
+  }
+}
+
 async function videoThumb(url: string, duration: number): Promise<string | null> {
   const v = document.createElement('video');
   v.muted = true;
@@ -582,7 +613,7 @@ export function webBackend(): Backend {
     },
     async thumb(src, info, kind) {
       if (kind === 'image') return engineOf.get(src) === 'canvas' ? imageThumb(src.file!) : null;
-      if (kind === 'video') return videoThumb(this.srcUrl(src), info.duration);
+      if (kind === 'video') return (engineOf.get(src) === 'mb' && (await mbThumb(src.file!, info))) || videoThumb(this.srcUrl(src), info.duration);
       return null;
     },
     sample: async () => toRef(await makeSample()),
@@ -626,7 +657,14 @@ export function webBackend(): Backend {
       return u;
     },
     outUrl: (out) => out,
-    open: async (out, name) => download(out, name),
+    open: async (out, name) => {
+      // iPhone／iPad App：WKWebView 不能下載，改傳給 App 打開分享選單（可存到「照片」或「檔案」）
+      if (iosApp()) {
+        await shareToIOS(await (await fetch(out)).blob(), name);
+        return;
+      }
+      download(out, name);
+    },
     reveal: async () => {},
     discard: async (out) => URL.revokeObjectURL(out),
     hw: async () => null,

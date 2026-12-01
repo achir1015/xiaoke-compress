@@ -59,6 +59,10 @@ input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px s
 .spacer { flex: 1; }
 [hidden] { display: none !important; }
 body.web .desktop-only, body:not(.web) .web-only { display: none !important; }
+body.ios-app #dl-all, body.ios-app #get-desktop { display: none !important; }
+/* iPhone：瀏海與底部橫條 */
+body.ios-app #top { padding-top: max(8px, env(safe-area-inset-top)); }
+body.ios-app #actions { padding-bottom: max(10px, env(safe-area-inset-bottom)); }
 .pill-link { display: inline-flex; align-items: center; gap: 4px; padding: 7px 14px; border-radius: 999px; border: 1px solid var(--line); color: var(--accent); text-decoration: none; font-weight: 600; }
 .pill-link:hover { border-color: var(--accent-2); background: var(--panel-2); }
 .acts .dl { background: var(--go); border-color: var(--go); color: #fff; font-weight: 600; }
@@ -272,4 +276,12 @@ button, .pill-link { white-space: nowrap; }
   .thumb { width: 84px; height: 54px; }
   .acts { grid-column: 1 / -1; max-width: none; justify-content: flex-start; }
   #actions { position: sticky; bottom: 0; }
+}
+/* 手機寬度：加入檔案區改成上下排 */
+@media (max-width: 600px) {
+  #drop { flex-direction: column; align-items: stretch; text-align: center; gap: 10px; padding: 14px; }
+  .drop-art { align-self: center; width: 52px; height: 52px; }
+  .drop-btns { justify-content: center; }
+  .drop-btns button { flex: 1; }
+  #top .xk-update { margin-left: auto; }
 }

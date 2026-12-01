@@ -1,7 +1,7 @@
 import './style.css';
 import { DEFAULTS, QUALITY_PRESETS, fmtBytes, fmtDuration, kindOf, type Hw, type Kind, type MediaInfo, type Settings } from './engine';
 import { desktopBackend, type Backend, type SourceRef } from './backend';
-import { ROBOT_SVG, checkUpdate, desktop, guideOnFirstRun, initUpdateButton, startGuide, type HwInfo } from './xiaoke';
+import { ROBOT_SVG, checkUpdate, desktop, guideOnFirstRun, initUpdateButton, iosApp, startGuide, type HwInfo } from './xiaoke';
 
 declare const __APP_VERSION__: string;
 
@@ -78,6 +78,8 @@ const xk = desktop();
 /** 桌面版直接建立；線上版在 init() 動態載入（WebCodecs／ffmpeg.wasm 只有網頁需要） */
 let be: Backend = xk ? desktopBackend(xk) : (null as unknown as Backend);
 const isWeb = !xk;
+/** iPhone／iPad App（同一份網頁，存檔改分享選單） */
+const isIOS = !!iosApp();
 
 function toast(msg: string, ms = 3200) {
   const t = document.createElement('div');
@@ -335,7 +337,7 @@ function itemHtml(it: Item): string {
   if (it.status === 'running') acts.push('<button type="button" data-act="cancel">取消</button>');
   if (it.status === 'done') {
     acts.push('<button type="button" data-act="compare">⇆ 比較</button>');
-    if (isWeb) acts.push('<button type="button" data-act="open" class="dl">⬇ 下載</button>');
+    if (isWeb) acts.push(`<button type="button" data-act="open" class="dl">${isIOS ? '⬆ 分享／儲存' : '⬇ 下載'}</button>`);
     else acts.push('<button type="button" data-act="open">▶ 開啟</button>', '<button type="button" data-act="reveal">📂 資料夾</button>');
     if (it.outSize! >= it.size && !isWeb) acts.push('<button type="button" data-act="trash">刪除結果</button>');
     acts.push('<button type="button" data-act="again">再壓一次</button>');
@@ -471,6 +473,7 @@ async function runOne(it: Item): Promise<void> {
     it.warnings = r.warnings ?? [];
   } catch (e) {
     const msg = errText(e);
+    if (!/已取消/.test(msg)) console.error('壓縮失敗', it.name, e);
     if (/已取消/.test(msg)) it.status = 'cancelled';
     else {
       it.status = 'error';
@@ -561,6 +564,7 @@ async function addSample(demo = false): Promise<Item | null> {
     return it ?? items.find((x) => x.src.key === ref.key && x.status === 'ready') ?? null;
   } catch (e) {
     setStatus('範例影片產生失敗');
+    console.error('範例影片產生失敗', e);
     toast(errText(e));
     return null;
   }
@@ -870,6 +874,8 @@ async function init() {
   $('.empty-robot').innerHTML = ROBOT_SVG;
   $('#guide-btn').addEventListener('click', () => void startGuide());
   document.body.classList.toggle('web', isWeb);
+  // iOS App：不能一次下載多個、也不需要「桌面版」連結
+  document.body.classList.toggle('ios-app', isIOS);
   buildForm();
   if (isWeb) {
     const web = await import('./web-engine');
@@ -877,6 +883,11 @@ async function init() {
     // 線上版：硬體加速由瀏覽器自動決定、存檔用下載
     ui.outMode = 'same';
     $('#drop .drop-text span').textContent = '檔案只在你的瀏覽器裡處理，不會上傳・MP4、MOV、MKV、WebM、AVI、GIF、JPG、PNG、WebP、MP3、WAV…';
+    // 手機、平板沒有拖曳：改說「選擇檔案」
+    if (isIOS || matchMedia('(pointer: coarse)').matches) {
+      $('#drop .drop-text strong').textContent = '按「選擇檔案」加入影片、照片或音訊';
+      $('#drop .drop-text span').textContent = isIOS ? '可從「照片圖庫」或「檔案」選，一次選很多個・在這台裝置上壓縮，不會上傳' : '一次可以選很多個・在這台裝置上壓縮，不會上傳';
+    }
     if (!web.webCodecsAvailable()) {
       const n = $('#web-note');
       n.textContent = '這個瀏覽器不支援 WebCodecs 硬體編碼，會改用比較慢的 FFmpeg 模式。建議使用最新版 Chrome、Edge 或 Safari。';
@@ -900,7 +911,8 @@ async function init() {
     fillHwOptions();
   }
   appReady = true;
-  guideOnFirstRun();
+  if (/[?&]selftest/.test(location.search)) void import('./selftest').then((m) => m.runSelfTest());
+  else guideOnFirstRun();
 }
 
 let appReady = false;
