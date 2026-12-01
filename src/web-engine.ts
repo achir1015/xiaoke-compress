@@ -26,7 +26,7 @@ import {
 import UPNG from 'upng-js';
 import { buildPlan, extOf, kindOf, outputName, parseProbe, pngColors, webAudioPlan, webVideoPlan, type Kind, type MediaInfo, type Settings } from './engine';
 import type { Backend, JobInput, JobResult, SourceRef } from './backend';
-import { iosApp, shareToIOS } from './xiaoke';
+import { androidApp, iosApp, saveToAndroid, shareToIOS } from './xiaoke';
 
 const MIME: Record<string, string> = {
   mp4: 'video/mp4', mov: 'video/quicktime', mkv: 'video/x-matroska', webm: 'video/webm',
@@ -184,7 +184,7 @@ async function mbVideo(job: JobInput, onProgress: (p: number, ms: number) => voi
     warnings.push(`這個瀏覽器不支援 ${job.settings.codec.toUpperCase()} 編碼，改用 ${wanted.toUpperCase()}。`);
   const fmt = (): OutputFormat =>
     container === 'webm' ? new WebMOutputFormat() : container === 'mkv' ? new MkvOutputFormat() : container === 'mov' ? new MovOutputFormat({ fastStart: 'in-memory' }) : new Mp4OutputFormat({ fastStart: 'in-memory' });
-  const once = (vk: number, p0: number, p1: number) =>
+  const once = (vk: number, p0: number, p1: number, mode: 'variable' | 'constant' = 'variable') =>
     convert(
       job,
       fmt(),
@@ -195,18 +195,21 @@ async function mbVideo(job: JobInput, onProgress: (p: number, ms: number) => voi
         fit: 'fill',
         allowTransformationMetadata: false,
         ...(plan.fps ? { frameRate: plan.fps } : {}),
-        quality: new Quality({ bitrate: Math.round(vk * 1000), bitrateMode: 'variable' }),
+        quality: new Quality({ bitrate: Math.round(vk * 1000), bitrateMode: mode }),
         forceTranscode: true,
       },
       copyAudio ? {} : plan.audioKbps ? { codec: acodec!, quality: new Quality({ bitrate: plan.audioKbps * 1000 }), numberOfChannels: 2, forceTranscode: true } : null,
       (p) => onProgress(p0 + p * (p1 - p0), now() - t0),
     );
-  let buf = await once(plan.videoKbps, 0, 1);
-  // 硬體編碼的位元率不太準：指定大小超過 8% 就照比例再壓一次
-  if (plan.targetBytes && buf.byteLength > plan.targetBytes * 1.08) {
-    const k = (plan.targetBytes / buf.byteLength) * 0.95;
+  let vk = plan.videoKbps;
+  let buf = await once(vk, 0, 1);
+  // 硬體編碼的位元率不太準（尤其手機）：指定大小超過 8% 就改用固定位元率、照比例再壓，最多再三次
+  for (let tries = 0; plan.targetBytes && buf.byteLength > plan.targetBytes * 1.08 && tries < 3; tries++) {
+    const audioBytes = (plan.audioKbps * 1000 * plan.duration) / 8;
+    const k = Math.max(0.2, ((plan.targetBytes - audioBytes) / Math.max(1, buf.byteLength - audioBytes)) * 0.93);
+    vk = Math.max(60, vk * k);
     onProgress(0, now() - t0);
-    buf = await once(Math.max(60, plan.videoKbps * k), 0, 1);
+    buf = await once(vk, 0, 1, 'constant');
   }
   const ext = container;
   const outName = outputName(job.src.name, 'video', { ...job.settings, container });
@@ -661,6 +664,11 @@ export function webBackend(): Backend {
       // iPhone／iPad App：WKWebView 不能下載，改傳給 App 打開分享選單（可存到「照片」或「檔案」）
       if (iosApp()) {
         await shareToIOS(await (await fetch(out)).blob(), name);
+        return;
+      }
+      // Android App：直接存進「影片／圖片／音樂/小柯壓縮」（App 會跳出「已存到…」）
+      if (androidApp()) {
+        await saveToAndroid(await (await fetch(out)).blob(), name);
         return;
       }
       download(out, name);

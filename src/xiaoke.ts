@@ -86,6 +86,7 @@ export interface AppHook {
   removeDemo(): void;
   openCompare(id: string): boolean;
   closeDialogs(): void;
+  save(id: string): Promise<void>;
   settings(): { s: Settings; ui: Record<string, unknown> };
   load(snap: { s: unknown; ui: unknown }): void;
   busy(): boolean;
@@ -110,6 +111,38 @@ export const iosApp = (): IOSBridge | undefined => {
   const w = window as unknown as { XiaokeIOS?: boolean; webkit?: { messageHandlers?: { xkq?: IOSBridge } } };
   return w.XiaokeIOS ? w.webkit?.messageHandlers?.xkq : undefined;
 };
+
+// --- Android App（WebView）：window.XiaokeAndroid，回傳值都是 JSON 字串 ----------------------
+
+interface AndroidBridge {
+  beginSave(name: string): string;
+  writeChunk(token: string, b64: string): string;
+  endSave(token: string): string;
+  checkUpdate(): string;
+  installUpdate(url: string, ver: string): string;
+  updateStatus(): string;
+  openUrl(url: string): boolean;
+  ttsAvailable(): boolean;
+  ttsSpeak(text: string, rate: number, id: string): void;
+  ttsStop(): void;
+}
+export const androidApp = (): AndroidBridge | undefined => (window as unknown as { XiaokeAndroid?: AndroidBridge }).XiaokeAndroid;
+
+/** Android App：分段寫進「影片／圖片／音樂/小柯壓縮」，回傳存好的位置。 */
+export async function saveToAndroid(blob: Blob, name: string): Promise<string> {
+  const android = androidApp();
+  if (!android) throw new Error('不在 Android App 裡');
+  const begin = JSON.parse(android.beginSave(name)) as { status: string; token?: string; message?: string };
+  if (begin.status !== 'ok' || !begin.token) throw new Error(begin.message ?? '無法建立檔案');
+  const CHUNK = 1024 * 1024;
+  for (let i = 0; i < blob.size; i += CHUNK) {
+    const r = JSON.parse(android.writeChunk(begin.token, toBase64(new Uint8Array(await blob.slice(i, i + CHUNK).arrayBuffer())))) as { status: string; message?: string };
+    if (r.status !== 'ok') throw new Error(r.message ?? '寫入失敗');
+  }
+  const end = JSON.parse(android.endSave(begin.token)) as { status: string; path?: string; message?: string };
+  if (end.status !== 'ok') throw new Error(end.message ?? '存檔失敗');
+  return end.path ?? '';
+}
 
 function toBase64(bytes: Uint8Array): string {
   let s = '';
@@ -161,6 +194,8 @@ interface Step {
   web?: string;
   /** iPhone／iPad App 改用的說明。 */
   ios?: string;
+  /** Android App 改用的說明。 */
+  android?: string;
   /** 說話前先做的示範動作。 */
   before?: () => void | Promise<void>;
   /** 說話途中的動畫示範。 */
@@ -194,6 +229,7 @@ const STEPS: Step[] = [
     text: '第一步，加入檔案。把影片、圖片或音訊直接拖曳到這個框框裡，也可以按「選擇檔案」，一次選很多個，連整個資料夾拖進來都可以。沒有影片的話，按「試用範例影片」，我現在就幫你加一支。',
     web: '第一步，加入檔案。把影片、圖片或音訊拖曳到這個框框裡，或按「選擇檔案」，一次可以選很多個。檔案都在你的瀏覽器裡處理，不會上傳到網路。按「試用範例影片」，我現在就用瀏覽器做一支範例影片給你。',
     ios: '第一步，加入檔案。按「選擇檔案」，可以從「照片圖庫」選影片和照片，也可以從「檔案」選，一次選很多個。檔案都在這台手機上壓縮，不會上傳到網路。按「試用範例影片」，我現在就做一支範例影片給你。',
+    android: '第一步，加入檔案。按「選擇檔案」，可以從相簿、下載或其他資料夾選影片、照片和音樂，長按可以一次選很多個。檔案都在這台手機上壓縮，不會上傳到網路。按「試用範例影片」，我現在就做一支範例影片給你。',
     demo: async () => {
       await sleep(5200);
       await press(btn('#sample'));
@@ -269,6 +305,7 @@ const STEPS: Step[] = [
     text: '壓縮好的檔案預設放在原檔旁邊，檔名後面加上「壓縮」兩個字，原檔不會被覆蓋。也可以改成存到自訂的資料夾。',
     web: '壓縮好的檔案會用下載的方式存到你的電腦或手機，檔名後面加上「壓縮」兩個字，原檔不會被改動。',
     ios: '壓縮好的檔案檔名後面會加上「壓縮」兩個字，原檔不會被改動。壓好後再用分享選單存到「照片」或「檔案」。',
+    android: '壓縮好的檔案檔名後面會加上「壓縮」兩個字，原檔不會被改動。影片會存到手機的「影片／小柯壓縮」資料夾，相簿裡就看得到；照片存到「圖片／小柯壓縮」，聲音存到「音樂／小柯壓縮」。',
   },
   {
     target: () => $('#start'),
@@ -285,6 +322,7 @@ const STEPS: Step[] = [
     text: '完成了！清單會顯示壓縮前後的大小和省下的百分比。按「開啟」可以播放，按「資料夾」會打開存檔的位置。',
     web: '完成了！清單會顯示壓縮前後的大小和省下的百分比。按綠色的「下載」就能存檔，檔案很多時可以按上面的「全部下載」。',
     ios: '完成了！清單會顯示壓縮前後的大小和省下的百分比。按綠色的「分享／儲存」，選「儲存影片」就會存進「照片」，也可以存到「檔案」或直接用 LINE、AirDrop 傳出去。',
+    android: '完成了！清單會顯示壓縮前後的大小和省下的百分比。按綠色的「存到手機」，影片就會存進相簿的「小柯壓縮」，接著就能用 LINE 或 Email 傳出去。',
   },
   {
     before: () => {
@@ -313,6 +351,8 @@ const STEPS: Step[] = [
 ];
 
 let running = false;
+/** 教學進行中時可呼叫來結束教學（Android 返回鍵用） */
+export let guideStop: (() => void) | null = null;
 /** 立刻結束目前這句話（有些語音引擎 cancel 後不會觸發 onend）。 */
 let cutSpeech: (() => void) | null = null;
 let stopRequested = false;
@@ -326,7 +366,39 @@ function pickVoice(): SpeechSynthesisVoice | undefined {
   return undefined;
 }
 
+let ttsSeq = 0;
+const ttsWaiting = new Map<string, () => void>();
+(window as unknown as { __xkTtsDone?: (id: string) => void }).__xkTtsDone = (id: string) => {
+  ttsWaiting.get(id)?.();
+  ttsWaiting.delete(id);
+};
+/** Android 的 WebView 沒有網頁語音：改用系統的文字轉語音。 */
+function speakAndroid(android: AndroidBridge, text: string, mouth: HTMLElement): Promise<void> {
+  return new Promise((resolve) => {
+    const id = `t${++ttsSeq}`;
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      cutSpeech = null;
+      ttsWaiting.delete(id);
+      mouth.classList.remove('talk');
+      resolve();
+    };
+    cutSpeech = () => {
+      android.ttsStop();
+      finish();
+    };
+    ttsWaiting.set(id, finish);
+    mouth.classList.add('talk');
+    setTimeout(finish, Math.max(4000, text.length * 300) + 2000);
+    android.ttsSpeak(text, 1.0, id);
+  });
+}
+
 function speak(text: string, mouth: HTMLElement): Promise<void> {
+  const android = androidApp();
+  if (android?.ttsAvailable() && !/[?&]mute/.test(location.search)) return speakAndroid(android, text, mouth);
   return new Promise((resolve) => {
     if (!('speechSynthesis' in window) || /[?&]mute/.test(location.search)) {
       mouth.classList.add('talk');
@@ -396,6 +468,7 @@ export async function startGuide() {
   const pauseBtn = layer.querySelector<HTMLButtonElement>('.xk-pause')!;
   let wake: (() => void) | null = null;
   const interrupt = () => {
+    androidApp()?.ttsStop();
     if ('speechSynthesis' in window) speechSynthesis.cancel();
     cutSpeech?.();
     wake?.();
@@ -411,6 +484,7 @@ export async function startGuide() {
   pauseBtn.addEventListener('click', () => {
     paused = !paused;
     pauseBtn.textContent = paused ? '▶︎ 繼續' : '⏸';
+    if (paused) androidApp()?.ttsStop();
     if (paused && 'speechSynthesis' in window) speechSynthesis.pause();
     else {
       if ('speechSynthesis' in window) speechSynthesis.resume();
@@ -428,6 +502,10 @@ export async function startGuide() {
     }
   };
   document.addEventListener('keydown', onKey);
+  guideStop = () => {
+    stopRequested = true;
+    interrupt();
+  };
 
   const place = (target: HTMLElement | null) => {
     if (!target || target.offsetParent === null) {
@@ -477,7 +555,7 @@ export async function startGuide() {
         index = jump;
         continue;
       }
-      const line = iosApp() && step.ios ? step.ios : !desktop() && step.web ? step.web : step.text;
+      const line = androidApp() && step.android ? step.android : iosApp() && step.ios ? step.ios : !desktop() && step.web ? step.web : step.text;
       text.textContent = line;
       robot.classList.remove('pop');
       void robot.offsetWidth;
@@ -495,8 +573,10 @@ export async function startGuide() {
       index = jump ?? index + 1;
     }
   } finally {
+    androidApp()?.ttsStop();
     if ('speechSynthesis' in window) speechSynthesis.cancel();
     document.removeEventListener('keydown', onKey);
+    guideStop = null;
     layer.remove();
     running = false;
     app().closeDialogs();
@@ -553,10 +633,18 @@ export function initUpdateButton(current: string) {
 
 export async function checkUpdate(current: string, quiet = false) {
   const xk = desktop();
+  const android = androidApp();
   try {
     let info: UpdateInfo;
+    let apkUrl = '';
     if (xk) info = await xk.update.check();
-    else if (iosApp()) {
+    else if (android) {
+      // Android App：查 GitHub Release 最新版的 APK，下載後交給系統安裝
+      const j = JSON.parse(android.checkUpdate()) as { status: string; current: string; latest: string; url: string; page: string; notes: string; message?: string };
+      if (j.status !== 'ok') throw new Error(j.message ?? '查詢失敗');
+      apkUrl = j.url;
+      info = { current: j.current, latest: j.latest, newer: cmpVer(j.latest, j.current) > 0, notes: j.notes, page: j.page, canInstall: !!j.url, flavor: 'android' };
+    } else if (iosApp()) {
       // iPhone／iPad App：比對線上版的 version.json，有新版就到安裝頁重新安裝
       const res = await fetch(`${PAGES}/version.json?t=${Date.now()}`, { cache: 'no-store' });
       const j = (await res.json()) as { version: string; notes?: string };
@@ -574,11 +662,34 @@ export async function checkUpdate(current: string, quiet = false) {
     const d = dialog(`<h2>有新版本 v${esc(info.latest)}</h2><p>目前版本 v${esc(info.current)}</p>
       ${info.notes ? `<pre class="xk-notes">${esc(info.notes)}</pre>` : ''}
       <progress hidden max="1" value="0"></progress><p class="xk-msg"></p>
-      <div class="xk-row"><button type="button" class="xk-go">${info.canInstall ? (xk ? '下載並安裝' : iosApp() ? '前往安裝頁更新' : '立即更新') : '開啟下載頁'}</button><button class="ghost">稍後</button></div>`);
+      <div class="xk-row"><button type="button" class="xk-go">${info.canInstall ? (xk || android ? '下載並安裝' : iosApp() ? '前往安裝頁更新' : '立即更新') : '開啟下載頁'}</button><button class="ghost">稍後</button></div>`);
     const go = d.querySelector<HTMLButtonElement>('.xk-go')!;
     const bar = d.querySelector<HTMLProgressElement>('progress')!;
     const msg = d.querySelector<HTMLElement>('.xk-msg')!;
     go.addEventListener('click', async () => {
+      if (android) {
+        if (!apkUrl) {
+          android.openUrl(info.page);
+          return;
+        }
+        go.disabled = true;
+        bar.hidden = false;
+        android.installUpdate(apkUrl, info.latest);
+        const timer = setInterval(() => {
+          const st = JSON.parse(android.updateStatus()) as { state: string; pct: number };
+          bar.value = st.pct / 100;
+          msg.textContent =
+            st.state === 'permission' ? '請在設定畫面允許「安裝未知應用程式」，回來後再按一次。'
+            : st.state === 'downloading' ? `下載中 ${st.pct}%`
+            : st.state === 'launching' ? '下載完成，請在跳出的畫面按「更新」。'
+            : st.state === 'error' ? '更新失敗，請稍後再試。' : '';
+          if (st.state !== 'downloading') {
+            clearInterval(timer);
+            go.disabled = false;
+          }
+        }, 500);
+        return;
+      }
       if (iosApp()) {
         await iosApp()!.postMessage({ cmd: 'open_url', args: [`${PAGES}/ios/`] });
         return;

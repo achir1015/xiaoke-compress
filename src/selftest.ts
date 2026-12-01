@@ -1,6 +1,6 @@
 // 手機 App 自我測試（網址帶 ?selftest 時執行）：在裝置上實際產生範例並壓縮，結果用 console.log 與 iOS 橋回報。
 // iOS：xcrun devicectl device process launch --console --environment-variables '{"XK_SELFTEST":"1"}' --device <id> com.achir.xiaokecompress
-import { iosApp } from './xiaoke';
+import { androidApp, iosApp } from './xiaoke';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -88,6 +88,17 @@ export async function runSelfTest() {
     check('壓縮後影片可播放', r === 'meta', `${r} ${v.videoWidth}x${v.videoHeight} ${v.duration?.toFixed(1)}s`);
     check('比較視窗', app.openCompare(app.items()[0].id));
     app.closeDialogs();
+    // Android：存到手機（「影片／圖片／音樂/小柯壓縮」）；iOS 會跳分享選單，不在自動測試裡做
+    if (androidApp()) {
+      for (const it of app.items().slice(0, 3)) {
+        try {
+          await app.save(it.id);
+          check(`存到手機 ${it.name}`, true);
+        } catch (e) {
+          check(`存到手機 ${it.name}`, false, String((e as Error)?.message ?? e));
+        }
+      }
+    }
     app.setMode('quality');
   } catch (e) {
     fail++;

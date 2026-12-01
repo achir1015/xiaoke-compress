@@ -26,7 +26,7 @@ https://github.com/user-attachments/assets/ccf413aa-00d8-4201-9962-4baef69e6d4b
 | macOS（Apple 晶片／Intel） | v1.1.0 起 |
 | 線上版（網頁） | v1.2.0 起：https://achir1015.github.io/xiaoke-compress/ |
 | iPhone／iPad（線上安裝） | v1.3.0 起：https://achir1015.github.io/xiaoke-compress/ios/ |
-| Android | 規劃中 |
+| Android | v1.3.0 起：Release 的 `XiaokeCompress-1.3.0-android.apk` |
 
 ## 授權
 
